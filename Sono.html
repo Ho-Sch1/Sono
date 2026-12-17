@@ -1,0 +1,1475 @@
+<!doctype html>
+<!--
+Sono -- spectrogram, spectrum and waveform in the browser. https://github.com/Ho-Sch1/Sono
+
+MIT License
+
+Copyright (c) 2026 Holger Schibalsky
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sono</title>
+<style>
+  :root { --bg: #1c1e22; --panel: #1c1e22; --plot: #121316; --line: #2e3137; --text: #d7d9de; --dim: #8a8f98; --accent: #4fb3ff; --rec: #ff5252; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 12px -apple-system, system-ui, sans-serif; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 6px; align-items: center; padding: 7px 10px; font-size: 14px; border-bottom: 1px solid var(--line); }
+  button, select, input { font: inherit; color: var(--text); background: #2a2d33; border: 1px solid #3a3e45; border-radius: 5px; padding: 3px 8px; }
+  button { cursor: pointer; }
+  button:hover { background: #33373e; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.on { background: var(--accent); border-color: var(--accent); color: #000; }
+  #rec.on { background: var(--rec); border-color: var(--rec); }
+  #pink.on { background: #ff7eb6; border-color: #ff7eb6; }   /* pink compensation on: pink */
+  #gear { font-size: 18px; line-height: 1; padding: 1px 7px; }   /* the ⚙ glyph is tiny at 12px */
+  input[type=number] { width: 70px; appearance: textfield; -moz-appearance: textfield; text-align: right; }
+  /* no spinners: a focused number field steps with the wheel / two-finger scroll (FFS's ScrollField) */
+  input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  #title { flex: 1; display: flex; gap: 10px; align-items: baseline; min-width: 0; padding: 0 10px; }
+  #name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #meta { color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }   /* the running length must not nudge the meter */
+  #meter { width: 90px; height: 6px; background: #2a2d33; border-radius: 3px; overflow: hidden; align-self: center; }
+  #meter i { display: block; height: 100%; width: 0; background: #5fd068; }
+  .seg { display: inline-flex; }
+  .seg button { border-radius: 0; margin-left: -1px; }
+  .seg button:first-child { border-radius: 5px 0 0 5px; }
+  .seg button:last-child { border-radius: 0 5px 5px 0; }
+  .card { position: fixed; z-index: 10; background: var(--panel); border: 1px solid #3a3e45; border-radius: 8px; padding: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.5); display: grid; gap: 8px; }
+  .card[hidden] { display: none; }
+  .card .row { display: flex; gap: 6px; align-items: center; }
+  .card .row[hidden] { display: none; }
+  .card .row > span:first-child { width: 60px; color: var(--dim); }
+  .card.menu button { text-align: left; }
+  #main { flex: 1; min-height: 0; display: grid; gap: 0 4px; background: var(--bg);
+          grid-template-columns: 90px minmax(0, 1fr) 44px; grid-template-rows: minmax(0, 1fr) 20px minmax(150px, 30%); }
+  .cell { position: relative; background: var(--bg); min-width: 0; min-height: 0; }
+  .cell canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #ovc { grid-row: 1 / 4; grid-column: 1; }
+  #sgc { grid-row: 1; grid-column: 2; }
+  #barc { grid-row: 1; grid-column: 3; }   /* all placed by hand: #frame overlaps column 2 and would push auto-placed cells aside */
+  #spc { grid-column: 2 / 4; grid-row: 3; }
+  #roc { grid-column: 2; grid-row: 2; background: var(--plot); }
+  /* the analysis block (spectrogram + colour bar over the spectrum) as one rounded panel, its radius the overview frame's
+     (WIN_R - P): the PLOTS are --plot dark and rounded (overview, spectrogram top, spectrum plot bottom), labels / readout /
+     colour bar sit on --bg, the header's tone -- a corner on an empty margin is invisible */
+  #main { --r: 17px; }
+  #ovc { border-radius: var(--r); overflow: hidden; background: var(--plot); }
+  #sgc { border-radius: var(--r) var(--r) 0 0; overflow: hidden; background: var(--plot); }
+  /* the spectrum's plot area gets its bottom corners in drawSpec (PLOT_R); its labels and the colour bar sit on --bg.
+     #frame: one thin rounded line around spectrogram + readout + spectrum plot (it ends SP.B above the cell: the labels stay outside) */
+  #frame { grid-column: 2; grid-row: 1 / 4; margin-bottom: 18px; border: 1px solid #3a3e45; border-radius: var(--r); pointer-events: none; z-index: 2; }
+  #sgc canvas, #spc canvas { cursor: crosshair; }
+  #sgm { pointer-events: none; }   /* the marks over the spectrogram: the image is not redrawn when only they move */
+  #ovc canvas { cursor: grab; }
+  /* the readout: its own row between spectrogram and spectrum, never over the curve; fields padded to fixed widths so nothing jumps */
+  #roc { display: flex; justify-content: space-between; align-items: center; padding: 0 10px;
+         font: 11px ui-monospace, Menlo, monospace; white-space: pre; color: var(--text); overflow: hidden; }
+  /* axis button (FFS's): top right of the colour bar and the spectrum's dB column -> card Top / Range; blue = set by hand */
+  .axbtn { position: absolute; top: 2px; right: 2px; z-index: 1; padding: 0; line-height: 0; border: none; background: none; color: var(--dim); }
+  .axbtn:hover { background: none; color: var(--text); }
+  .axbtn.live { color: var(--accent); }
+  .axbtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  #dbcard input::placeholder { color: var(--dim); }
+  /* the frequency range at the ends of the spectrum's frequency axis (in place of the end labels) */
+  #spc .fq { position: absolute; bottom: 1px; width: 52px; height: 16px; padding: 0 3px; font-size: 10px; border-radius: 3px; }
+  #fmin { left: 2px; text-align: left; }
+  #fmax { right: 50px; }
+  #axsg { top: 5px; right: 5px; }   /* clear of the panel's rounded top-right corner */
+  #drop { position: fixed; inset: 0; border: 3px dashed var(--accent); pointer-events: none; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <button id="rec" title="Record (R)">● Rec</button>
+  <button id="play" title="Play from the cursor (Space)">▶ Play</button>
+  <button id="open" title="Open an audio file (or drop one on the window)">Open…</button>
+  <button id="exp" title="Save the take, export the spectrum">Export ▾</button>
+  <button id="gen" title="Signal generator: pink / white noise, log sweep">Gen ▾</button>
+  <div id="title"><span id="name"></span><span id="meta"></span><div id="meter" hidden><i></i></div></div>
+  <label title="FFT length: short = sharp in time, long = sharp in frequency">FFT <select id="n"></select></label>
+  <label title="Spectrum + FRD: power mean over a fraction of an octave around each bin (a single tone reads lower)">Smooth <select id="sm"><option value="0">Off</option><option value="3">1/3</option><option value="6">1/6</option><option value="12">1/12</option><option value="24">1/24</option></select></label>
+  <button id="pink" title="+3 dB per octave (0 dB at 1 kHz): pink noise reads flat. Spectrum + FRD, not the spectrogram">Pink</button>
+  <button id="gear" title="Settings">⚙</button>
+</header>
+<div class="card menu" id="expcard" hidden>
+  <button id="savewav">Save take as WAV</button>
+  <button id="savefrd">Export spectrum as FRD</button>
+</div>
+<div class="card" id="gencard" hidden>
+  <div class="row"><span>Signal</span><span class="seg" id="gsigseg"><button data-v="pink">Pink</button><button data-v="white">White</button><button data-v="sweep">Sweep</button></span></div>
+  <div class="row" title="Noise: RMS level (peaks ~12 dB higher). Sweep: the sine's level (full-scale sine = 0 dBFS)"><span>Level</span><input id="glvl" type="number" step="1"> dBFS</div>
+  <div class="row" id="gsweep"><span>Sweep</span><input id="gf0" type="number" min="1"> – <input id="gf1" type="number"> Hz <input id="glen" type="number" step="1" style="width:50px"> s</div>
+  <div class="row" id="goutrow"><span>Output</span><select id="gout"></select></div>
+  <div class="row" title="Output channel: 1 (left), 2 (right) or both"><span>Channel</span><span class="seg" id="gchseg"><button data-v="0">1</button><button data-v="1">2</button><button data-v="2">Both</button></span></div>
+  <div class="row" title="Rec + Gen: the take starts, the signal follows (WebKit outside micro: once its ~4 s capture start has passed); a sweep stops the take 0.5 s after its end"><span></span><button id="gtest">▶ Test</button><button id="grec">● Rec + Gen</button></div>
+</div>
+<div class="card" id="gearcard" hidden>
+  <div class="row"><span>Input</span><select id="dev"></select></div>
+  <div class="row"><span>Channel</span><span class="seg" id="chseg"><button data-v="0">L</button><button data-v="1">R</button><button data-v="2">Sum</button></span></div>
+  <div class="row" title="Dragging the cursor line or a range edge plays short snippets from where it is"><span>Scrub</span><span class="seg" id="scrubseg"><button data-v="1">Sound</button><button data-v="0">Silent</button></span></div>
+  <div class="row" title="Adaptive = the window shortens with frequency (FFT = the longest, for the bass; n/4, n/16 ... above). Spectrogram only"><span>Window</span><span class="seg" id="adaptseg"><button data-v="0">Fixed</button><button data-v="1">Adaptive</button></span></div>
+  <div class="row"><span>Frequency</span><span class="seg" id="logseg"><button data-v="1">Log</button><button data-v="0">Lin</button></span></div>
+  <div class="row"><span></span><button id="fdef" title="Frequency 20 Hz – 20 kHz, both dB scales 0 / 120 dB (double-click on the spectrum resets the frequency only)">Reset to defaults</button></div>
+</div>
+<div class="card" id="dbcard" hidden title="Empty = default (the grey number)">
+  <div class="row"><span>Top</span><input id="atop" type="number" step="5"> dB</div>
+  <div class="row"><span>Range</span><input id="arange" type="number" step="10"> dB</div>
+</div>
+<div id="main">
+  <div class="cell" id="ovc" title="Whole take: drag the window, its top/bottom edge resizes it"><canvas id="ov"></canvas></div>
+  <div class="cell" id="sgc"><canvas id="sg"></canvas><canvas id="sgm"></canvas></div>
+  <div class="cell" id="barc"><canvas id="bar"></canvas><button class="axbtn" id="axsg" title="Colour scale: top and range. Blue = set by hand"><svg viewBox="0 0 24 24"><path d="M12 3v18M8 6.5 12 3l4 3.5M8 17.5l4 3.5 4-3.5"/></svg></button></div>
+  <div id="frame"></div>
+  <div class="cell" id="roc"><span id="readout"></span><span id="rofft"></span></div>
+  <div class="cell" id="spc"><canvas id="sp"></canvas><button class="axbtn" id="axsp" title="Spectrum scale: top and range. Blue = set by hand"><svg viewBox="0 0 24 24"><path d="M12 3v18M8 6.5 12 3l4 3.5M8 17.5l4 3.5 4-3.5"/></svg></button>
+    <input id="fmin" class="fq" type="number" min="1" title="Lowest frequency, Hz (focused: the wheel steps 1/12 octave, Shift finer)"><input id="fmax" class="fq" type="number" title="Highest frequency, Hz"></div>
+</div>
+<div id="drop"></div>
+<input type="file" id="file" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg" hidden>
+
+<!-- The analysis worker: owns the take, answers spectrogram / spectrum / waveform requests. -->
+<script type="text/js-worker" id="worker">
+let T = { id: 0, fs: 48000, len: 0, ch: [new Float32Array(0)] };
+
+function append(chans) {
+  if (T.len === 0 && chans.length !== T.ch.length) T.ch = chans.map(() => new Float32Array(0));
+  const m = chans[0].length, need = T.len + m;
+  if (T.ch[0].length < need) {
+    const cap = Math.max(need, T.ch[0].length * 2, 1 << 16);
+    T.ch = T.ch.map((a) => { const b = new Float32Array(cap); b.set(a.subarray(0, T.len)); return b; });
+  }
+  for (let c = 0; c < T.ch.length && c < chans.length; c++) T.ch[c].set(chans[c], T.len);
+  T.len = need;
+}
+
+// `count` samples of channel `which` (0 L, 1 R, 2 = (L+R)/2) from `start`; zeros outside the take.
+function read(which, start, count, dst) {
+  dst.fill(0);
+  const a = Math.max(start, 0), b = Math.min(start + count, T.len);
+  if (b <= a) return;
+  if (which === 2 && T.ch.length > 1) {
+    const L = T.ch[0], R = T.ch[1];
+    for (let i = a; i < b; i++) dst[i - start] = 0.5 * (L[i] + R[i]);
+  } else dst.set(T.ch[Math.min(which, T.ch.length - 1)].subarray(a, b), a - start);
+}
+
+// Real FFT of n points = a complex radix-2 FFT of n/2 points + the even/odd split. Periodic Hann window.
+const plans = {};
+function plan(n) {
+  if (plans[n]) return plans[n];
+  const M = n >> 1, lev = Math.log2(M);
+  const rev = new Uint32Array(M);
+  for (let i = 1; i < M; i++) rev[i] = (rev[i >> 1] >> 1) | ((i & 1) << (lev - 1));
+  const c = new Float64Array(M / 2), s = new Float64Array(M / 2);
+  for (let i = 0; i < M / 2; i++) { c[i] = Math.cos(2 * Math.PI * i / M); s[i] = Math.sin(2 * Math.PI * i / M); }
+  const wr = new Float64Array(M + 1), wi = new Float64Array(M + 1);
+  for (let k = 0; k <= M; k++) { wr[k] = Math.cos(2 * Math.PI * k / n); wi[k] = -Math.sin(2 * Math.PI * k / n); }
+  const win = new Float64Array(n);
+  for (let i = 0; i < n; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n);
+  return (plans[n] = { n, M, rev, c, s, wr, wi, win, x: new Float64Array(n), re: new Float64Array(M), im: new Float64Array(M) });
+}
+
+// Adds the power spectrum (n/2+1 bins; a full-scale sine on a bin reads 1) of the frame centred on sample `centre`.
+function accumulate(p, which, centre, acc) {
+  const { n, M, rev, c, s, wr, wi, win, x, re, im } = p;
+  if (centre + (n >> 1) <= 0 || centre - (n >> 1) >= T.len) return;   // frame wholly outside the take: silence
+  read(which, centre - (n >> 1), n, x);
+  for (let k = 0; k < M; k++) { const j = rev[k]; re[j] = x[2 * k] * win[2 * k]; im[j] = x[2 * k + 1] * win[2 * k + 1]; }
+  for (let size = 2; size <= M; size <<= 1) {
+    const half = size >> 1, step = M / size;
+    for (let i = 0; i < M; i += size) {
+      for (let j = i, k = 0; j < i + half; j++, k += step) {
+        const l = j + half, tr = re[l] * c[k] + im[l] * s[k], ti = im[l] * c[k] - re[l] * s[k];
+        re[l] = re[j] - tr; im[l] = im[j] - ti; re[j] += tr; im[j] += ti;
+      }
+    }
+  }
+  const sc = 16 / (n * n);   // Hann coherent gain 0.5: |X| = A n / 4 for a sine of amplitude A
+  for (let k = 0; k <= M; k++) {
+    const a = k % M, b = (M - k) % M;
+    const Er = (re[a] + re[b]) / 2, Ei = (im[a] - im[b]) / 2, Or = (re[a] - re[b]) / 2, Oi = (im[a] + im[b]) / 2;
+    const Xr = Er + wr[k] * Oi + wi[k] * Or, Xi = Ei - wr[k] * Or + wi[k] * Oi;
+    acc[k] += (Xr * Xr + Xi * Xi) * (k === 0 || k === M ? sc / 4 : sc);
+  }
+}
+
+// dB per bin: one frame when the span is shorter than a frame, else the power average over [t0, t1] (half-frame hop, <= 4000 frames).
+// pink: +3 dB/oct around 1 kHz (pink noise reads flat). smooth = N: power mean over 1/N octave around each bin (0 = off).
+function spectrum({ t0, t1, n, ch, smooth = 0, pink = false }) {
+  const p = plan(n), fs = T.fs, half = (n >> 1) / fs;
+  let centres;
+  if (t1 - t0 < 2 * half) centres = [(t0 + t1) / 2];
+  else {
+    const inner = t1 - t0 - 2 * half, m = Math.min(4000, Math.floor(inner / half) + 1);
+    centres = Array.from({ length: m }, (_, i) => t0 + half + (m === 1 ? 0 : i * inner / (m - 1)));
+  }
+  const acc = new Float64Array(p.M + 1);
+  for (const t of centres) accumulate(p, ch, Math.round(t * fs), acc);
+  const df = fs / n;
+  if (pink) for (let k = 1; k <= p.M; k++) acc[k] *= k * df / 1000;
+  let pw = acc;
+  if (smooth) {
+    const cum = new Float64Array(p.M + 2), r = Math.pow(2, 1 / (2 * smooth));
+    for (let k = 0; k <= p.M; k++) cum[k + 1] = cum[k] + acc[k];
+    pw = new Float64Array(p.M + 1); pw[0] = acc[0];
+    for (let k = 1; k <= p.M; k++) {
+      const a = Math.max(1, Math.round(k / r)), b = Math.min(p.M, Math.round(k * r));
+      pw[k] = (cum[b + 1] - cum[a]) / (b - a + 1);
+    }
+  }
+  const out = new Float32Array(p.M + 1);
+  for (let k = 0; k <= p.M; k++) out[k] = 10 * Math.log10(pw[k] / centres.length + 1e-20);
+  return out;
+}
+
+// times x freqs bytes (image rows = time from t0 down, columns = frequency from fmin right); byte = dB over -150...0,
+// so the page recolours without asking again. A column wider than a bin takes the max of its bins, a narrower one
+// interpolates. A tall row (zoomed out) averages up to 8 frames spread over it.
+// Rows sit on a fixed grid (row index i0 + i covers [idx rowS, (idx + 1) rowS]) and are KEPT: a pan or the live view
+// computes only the rows it has not seen. A row is kept only once its last frame lies wholly inside the take (live: no
+// half-filled rows stay). Any other change (zoom, FFT, range, channel, a new take) starts the cache afresh.
+let rowCache = { key: '', rows: new Map() };
+
+// Frequency-dependent window ("adaptive"). Bands of length n, n/4, n/16 ... (>= 256): each column
+// takes the shortest window whose Δf is at most f/ADAPT_R, blended linearly with the next band in between.
+// So n = the longest window (the bass). Each band has its own row grid (every ceil(L/8)-th row computed), its rows
+// cached like the fixed path's; levels stay sine-calibrated -> the noise floor steps ~6 dB per band (Δf x 4).
+const ADAPT_R = 24;   // Δf <= f/24 (a semitone is f/17)
+function spectrogramAdaptive({ i0, rowS, times, freqs, fmin, fmax, log, n, ch }) {
+  const fs = T.fs, Ls = [];
+  for (let L = n; L >= 256 && Ls.length < 6; L >>= 2) Ls.push(L);
+  const key = ['A', T.id, n, ch, freqs, fmin, fmax, log, rowS.toPrecision(9)].join('/');
+  if (key !== rowCache.key || rowCache.rows.size > 20000) rowCache = { key, rows: new Map() };
+  const fAt = (u) => log ? fmin * Math.pow(fmax / fmin, u / freqs) : fmin + (fmax - fmin) * u / freqs;
+  // band position per column: 0 = n, 1 = n/4 ...; q0 + wq between two bands
+  const q0 = new Int32Array(freqs), wq = new Float64Array(freqs), used = new Set();
+  for (let j = 0; j < freqs; j++) {
+    const b = Math.max(0, Math.min(Ls.length - 1, Math.log(n * fAt(j + 0.5) / (fs * ADAPT_R)) / Math.log(4)));
+    q0[j] = Math.min(Math.floor(b), Ls.length - 1); wq[j] = b - q0[j];
+    used.add(q0[j]); if (wq[j] > 0) used.add(q0[j] + 1);
+  }
+  const bands = [...used].map((q) => {
+    const L = Ls[q], p = plan(L), m = binMap(freqs, fAt, L / fs, p.M);
+    return { q, L, p, m, K: Math.max(1, Math.min(8, Math.floor(rowS * fs / (L >> 1)))), step: Math.max(1, Math.ceil(L / 8 / fs / rowS)),
+      acc: new Float64Array(p.M + 1), on: Uint8Array.from({ length: freqs }, (_, j) => q0[j] === q || (q0[j] + 1 === q && wq[j] > 0)) };
+  });
+  for (const B of bands) {   // the band's columns and their blend weights
+    B.cols = Int32Array.from({ length: freqs }, (_, j) => j).filter((j) => B.on[j]);
+    B.g = Float32Array.from(B.cols, (j) => (B.q === q0[j] ? 1 - wq[j] : wq[j]));
+  }
+  const local = new Map();
+  const bandRow = (B, b) => {   // Float32 dB of band B at its grid row b (only its columns), cached
+    const id = B.q + ':' + b;
+    let row = local.get(id) || rowCache.rows.get(id);
+    if (!row) {
+      row = new Float32Array(freqs);
+      B.acc.fill(0);
+      for (let m = 0; m < B.K; m++) accumulate(B.p, ch, Math.round((b + (m + 0.5) / B.K) * rowS * fs), B.acc);
+      for (let j = 0; j < freqs; j++) if (B.on[j]) row[j] = 10 * Math.log10(colPower(B.m, B.acc, j) / B.K + 1e-20);
+      if ((b + 1) * rowS * fs + (B.L >> 1) <= T.len) rowCache.rows.set(id, row);
+    }
+    local.set(id, row);
+    return row;
+  };
+  const bytes = new Uint8Array(times * freqs), fresh = new Uint8Array(times), db = new Float32Array(freqs);
+  for (let i = 0; i < times; i++) {
+    const idx = i0 + i, o = i * freqs, done = rowCache.rows.get(idx);   // finished rows: number keys, band rows 'q:b'
+    if (done) { bytes.set(done, o); continue; }
+    db.fill(0);
+    let complete = true;
+    for (const B of bands) {   // each band interpolated on its own grid into its columns
+      const b0 = Math.floor(idx / B.step) * B.step, r0 = bandRow(B, b0), w = (idx - b0) / B.step;
+      const r1 = w ? bandRow(B, b0 + B.step) : r0, { cols, g } = B;
+      complete = complete && rowCache.rows.has(B.q + ':' + b0) && (!w || rowCache.rows.has(B.q + ':' + (b0 + B.step)));
+      for (let c = 0; c < cols.length; c++) { const j = cols[c]; db[j] += (r0[j] + (r1[j] - r0[j]) * w) * g[c]; }
+    }
+    for (let j = 0; j < freqs; j++) bytes[o + j] = Math.max(0, Math.min(255, Math.round((db[j] + 150) / 150 * 255)));
+    if (complete) rowCache.rows.set(idx, bytes.slice(o, o + freqs));
+    fresh[i] = 1;
+  }
+  return { bytes, fresh };
+}
+// Columns -> FFT bins for length L (kf = L/fs): a column wider than a bin takes the max of its bins, a narrower one interpolates.
+function binMap(freqs, fAt, kf, last) {
+  const lo = new Int32Array(freqs), hi = new Int32Array(freqs), fr = new Float64Array(freqs);
+  for (let j = 0; j < freqs; j++) {
+    const kLo = fAt(j) * kf, kHi = fAt(j + 1) * kf;
+    if (kLo > last) { hi[j] = -2; continue; }
+    if (kHi - kLo < 1) {
+      const k = Math.min(Math.max(fAt(j + 0.5) * kf, 0), last), k0 = Math.min(Math.floor(k), last - 1);
+      lo[j] = k0; hi[j] = -1; fr[j] = k - k0;
+    } else { lo[j] = Math.max(0, Math.ceil(kLo)); hi[j] = Math.min(last, Math.floor(kHi)); }
+  }
+  return { lo, hi, fr };
+}
+function colPower({ lo, hi, fr }, acc, j) {
+  if (hi[j] === -1) return acc[lo[j]] * (1 - fr[j]) + acc[lo[j] + 1] * fr[j];
+  let v = 0;
+  for (let k = lo[j]; k <= hi[j]; k++) if (acc[k] > v) v = acc[k];
+  return v;
+}
+
+function spectrogram(a) {
+  if (a.adapt) return spectrogramAdaptive(a);
+  const { i0, rowS, times, freqs, fmin, fmax, log, n, ch } = a;
+  const p = plan(n), fs = T.fs, last = p.M, kf = n / fs;
+  const key = [T.id, n, ch, freqs, fmin, fmax, log, rowS.toPrecision(9)].join('/');
+  if (key !== rowCache.key || rowCache.rows.size > 20000) rowCache = { key, rows: new Map() };   // 20000 rows x 2048 = 40 MB at most
+  const fAt = (u) => log ? fmin * Math.pow(fmax / fmin, u / freqs) : fmin + (fmax - fmin) * u / freqs;
+  const lo = new Int32Array(freqs), hi = new Int32Array(freqs), fr = new Float64Array(freqs);
+  for (let j = 0; j < freqs; j++) {
+    const kLo = fAt(j) * kf, kHi = fAt(j + 1) * kf;
+    if (kLo > last) { hi[j] = -2; continue; }
+    if (kHi - kLo < 1) {
+      const k = Math.min(Math.max(fAt(j + 0.5) * kf, 0), last), k0 = Math.min(Math.floor(k), last - 1);
+      lo[j] = k0; hi[j] = -1; fr[j] = k - k0;
+    } else { lo[j] = Math.max(0, Math.ceil(kLo)); hi[j] = Math.min(last, Math.floor(kHi)); }
+  }
+  const K = Math.max(1, Math.min(8, Math.floor(rowS * fs / (n >> 1))));
+  // Rows closer than n/8 add no time detail (the window is n long): compute every `step`-th grid row, blend between.
+  const step = Math.max(1, Math.ceil(n / 8 / fs / rowS));
+  const acc = new Float64Array(last + 1), local = new Map(), made = new Set();
+  const base = (b) => {   // grid row b (a multiple of step): from this request, the cache, or computed
+    let row = local.get(b) || rowCache.rows.get(b);
+    if (!row) {
+      row = new Uint8Array(freqs);
+      acc.fill(0);
+      for (let m = 0; m < K; m++) accumulate(p, ch, Math.round((b + (m + 0.5) / K) * rowS * fs), acc);
+      for (let j = 0; j < freqs; j++) {
+        let v = 0;
+        if (hi[j] === -1) v = acc[lo[j]] * (1 - fr[j]) + acc[lo[j] + 1] * fr[j];
+        else for (let k = lo[j]; k <= hi[j]; k++) if (acc[k] > v) v = acc[k];
+        const db = 10 * Math.log10(v / K + 1e-20);
+        row[j] = Math.max(0, Math.min(255, Math.round((db + 150) / 150 * 255)));
+      }
+      made.add(b);
+      if ((b + 1) * rowS * fs + (n >> 1) <= T.len) rowCache.rows.set(b, row);
+    }
+    local.set(b, row);
+    return row;
+  };
+  const bytes = new Uint8Array(times * freqs), fresh = new Uint8Array(times);   // fresh = computed now: the page repaints it
+  for (let i = 0; i < times; i++) {
+    const idx = i0 + i, b0 = Math.floor(idx / step) * step, r0 = base(b0), o = i * freqs;
+    if (idx === b0) { bytes.set(r0, o); fresh[i] = made.has(b0) ? 1 : 0; continue; }
+    const r1 = base(b0 + step), w = (idx - b0) / step;
+    for (let j = 0; j < freqs; j++) bytes[o + j] = r0[j] + Math.round((r1[j] - r0[j]) * w);
+    fresh[i] = made.has(b0) || made.has(b0 + step) ? 1 : 0;
+  }
+  return { bytes, fresh };
+}
+
+// min, max per column (interleaved). ponytail: reads every sample; a min/max pyramid if hour-long takes drag.
+function wave({ t0, t1, cols, ch }) {
+  const fs = T.fs, out = new Float32Array(2 * cols);
+  const sum = ch === 2 && T.ch.length > 1, src = T.ch[Math.min(ch, T.ch.length - 1)], L = T.ch[0], R = T.ch[1];
+  for (let c = 0; c < cols; c++) {
+    const a0 = Math.floor((t0 + c * (t1 - t0) / cols) * fs);
+    const b = Math.min(T.len, Math.max(a0 + 1, Math.floor((t0 + (c + 1) * (t1 - t0) / cols) * fs))), a = Math.max(0, a0);
+    let mn = 0, mx = 0;
+    if (b > a) {
+      mn = Infinity; mx = -Infinity;
+      for (let i = a; i < b; i++) { const v = sum ? 0.5 * (L[i] + R[i]) : src[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+    }
+    out[2 * c] = mn; out[2 * c + 1] = mx;
+  }
+  return out;
+}
+
+self.onmessage = (e) => {
+  const { id, op, a } = e.data;
+  let r = null, tr = [];
+  if (op === 'set') T = { id: T.id + 1, fs: a.fs, len: a.chans[0].length, ch: a.chans };
+  else if (op === 'append') append(a.chans);
+  else if (op === 'spectrogram') { r = spectrogram(a); tr = [r.bytes.buffer, r.fresh.buffer]; }
+  else if (op === 'warm') spectrogram(a);   // fills the row cache only (the next page during playback)
+  else if (op === 'spectrum') { r = spectrum(a); tr = [r.buffer]; }
+  else if (op === 'wave') { r = wave(a); tr = [r.buffer]; }
+  else if (op === 'get') { r = T.ch.map((x) => x.slice(Math.min(a.from, T.len), Math.min(a.to ?? T.len, T.len))); tr = r.map((x) => x.buffer); }
+  self.postMessage({ id, r }, tr);
+};
+</script>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('sono.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('sono.' + k, JSON.stringify(v)); } catch {} },
+};
+const blobURL = (id) => URL.createObjectURL(new Blob([$(id).textContent], { type: 'text/javascript' }));
+
+// ---------- state ----------
+const S = {
+  fs: 48000, frames: 0, chans: 1, name: '', dirty: false, recording: false, playing: false,
+  t0: 0, t1: 10, cursor: 0, sel: null, hover: null, peak: null, level: 0,
+  ch: store.get('ch', 0), n: store.get('n', 4096), fmin: store.get('fmin', 20), fmax: store.get('fmax', 20000),
+  log: store.get('log', true), top: store.get('top', 0), range: store.get('range', 120),
+  stop: store.get('stop', 0), srange: store.get('srange', 120), dev: store.get('dev', ''),
+  smooth: store.get('smooth', 0), pink: store.get('pink', false), scrub: store.get('scrub', true), adapt: store.get('adapt', false),
+  gsig: store.get('gsig', 'pink'), glvl: store.get('glvl', -20), gf0: store.get('gf0', 20), gf1: store.get('gf1', 20000),
+  glen: store.get('glen', 10), gout: store.get('gout', ''), gch: store.get('gch', 2),
+};
+const D = { sg: null, ov: null, spec: null, cols: null };
+const V = { sg: 0, ov: 0, sp: 0 };   // bumped with each new answer: a pane redraws only when its inputs changed   // last answers + what they were asked for
+const dur = () => S.frames / S.fs;
+const span = () => S.t1 - S.t0;
+const dpr = () => window.devicePixelRatio || 1;
+
+// ---------- worker ----------
+const W = new Worker(blobURL('worker'));
+const waiting = new Map();
+let nextId = 1;
+W.onmessage = (e) => { const f = waiting.get(e.data.id); waiting.delete(e.data.id); if (f) f(e.data.r); };
+const call = (op, a = {}, tr = []) => new Promise((res) => { const id = nextId++; waiting.set(id, res); W.postMessage({ id, op, a }, tr); });
+
+// One request per kind in flight; a newer wish waits and replaces older ones.
+const busy = {}, want = {};
+function need(kind) { want[kind] = true; pump(kind); }
+async function pump(kind) {
+  if (busy[kind] || !want[kind]) return;
+  want[kind] = false; busy[kind] = true;
+  try { await fetchers[kind](); } catch (e) { console.error(e); }
+  busy[kind] = false;
+  if (want[kind]) pump(kind);
+}
+function analysisSpan() {
+  if (S.recording) { const t = Math.max(0, liveEnd() - S.n / 2 / S.fs); return [t, t]; }
+  if (S.playing) return [playPos(), playPos()];
+  return S.sel || [S.cursor, S.cursor];
+}
+const sizeOf = (cv, cap) => { const r = cv.getBoundingClientRect(); return [Math.max(1, Math.min(cap, Math.round(r.width * dpr()))), Math.max(1, Math.min(cap, Math.round(r.height * dpr())))]; };
+const sgImg = document.createElement('canvas');
+const fetchers = {
+  async sg() {
+    const [freqs, H] = sizeOf($('sg'), 2048), rowS = span() / H;
+    // rows on a fixed grid (multiples of rowS): a scroll only moves the finished image, never resamples it -- else it shimmers
+    const i0 = Math.floor(S.t0 / rowS), times = H + 1;
+    const a = { i0, rowS, times, freqs, fmin: S.fmin, fmax: S.fmax, log: S.log, n: S.n, ch: S.ch, adapt: S.adapt };
+    const r = await call('spectrogram', a);
+    D.sg = { ...a, t0: i0 * rowS, t1: (i0 + times) * rowS, bytes: r.bytes, fresh: r.fresh };
+    paintSG(); V.sg++; redraw();
+    // Playing: the view jumps a page when the playhead reaches the bottom (to 5 % above it). Compute that page now, so the
+    // jump finds its rows in the cache instead of showing black for a whole page's FFTs.
+    if (S.playing) await call('warm', { ...a, i0: i0 + Math.floor(0.9 * H) });
+  },
+  async ov() {
+    const cols = sizeOf($('ov'), 4096)[1];
+    const a = { t0: 0, t1: Math.max(dur(), 1e-3), cols, ch: S.ch };
+    D.ov = { ...a, mm: await call('wave', a) }; V.ov++; redraw();
+  },
+  async spec() {
+    const [t0, t1] = analysisSpan();
+    const a = { t0, t1, n: S.n, ch: S.ch, smooth: S.smooth, pink: S.pink };
+    D.spec = { ...a, fs: S.fs, db: await call('spectrum', a) }; V.sp++; redraw();
+  },
+};
+const needAll = () => { need('sg'); need('ov'); need('spec'); };
+
+// ---------- view ----------
+function setView(t0, t1) {
+  const d = dur(), cap = d > 0 && !S.recording;
+  let s = Math.max(Math.max(0.005, 64 / S.fs), t1 - t0);
+  if (cap) s = Math.min(s, d);
+  S.t0 = Math.max(0, cap ? Math.min(t0, d - s) : t0);
+  S.t1 = S.t0 + s;
+  need('sg'); redraw();
+}
+const fit = () => setView(0, dur() || 10);
+const clampT = (t) => Math.max(0, Math.min(dur(), t));
+const tAt = (y, H) => S.t0 + y / H * span();     // time runs DOWN (live: the newest row at the bottom, the image climbs)
+const yAt = (t, H) => (t - S.t0) / span() * H;
+// The frequency axis over a length `len`, u = 0 at fmin -- left to right in the spectrogram AND the spectrum.
+function pf(f, len) { return S.log ? Math.log(f / S.fmin) / Math.log(S.fmax / S.fmin) * len : (f - S.fmin) / (S.fmax - S.fmin) * len; }
+function fp(u, len) { return S.log ? S.fmin * Math.pow(S.fmax / S.fmin, u / len) : S.fmin + (S.fmax - S.fmin) * u / len; }
+
+// ---------- colours ----------
+const STOPS = [[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]];
+function cmap(v) {
+  const x = Math.max(0, Math.min(1, v)) * (STOPS.length - 1), i = Math.min(STOPS.length - 2, Math.floor(x)), f = x - i;
+  return STOPS[i].map((c, k) => Math.round(c + (STOPS[i + 1][k] - c) * f));
+}
+let lut = null, lutKey = '';
+function getLut() {
+  const key = S.top + '/' + S.range;
+  if (key === lutKey) return lut;
+  lut = new Uint32Array(256);
+  for (let q = 0; q < 256; q++) {
+    const [r, g, b] = cmap((q / 255 * 150 - 150 - (S.top - S.range)) / S.range);
+    lut[q] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+  }
+  lutKey = key; return lut;
+}
+// sgImg holds the coloured rows of D.sg. A scroll moves the held image; only rows newly in view or freshly computed
+// get coloured -- the rest is the same as before. `full` (colours changed) recolours everything.
+const sgTmp = document.createElement('canvas');
+let painted = null;   // { key, i0, times } of what sgImg holds
+function paintSG(full) {
+  const g = D.sg; if (!g) return;
+  const key = [g.freqs, g.times, g.rowS, g.fmin, g.fmax, g.log, g.n, g.ch, g.adapt].join('/'), ctx = sgImg.getContext('2d'), L = getLut();
+  const all = full || !painted || painted.key !== key;
+  if (all) { sgImg.width = g.freqs; sgImg.height = g.times; }
+  else if (g.i0 !== painted.i0) {
+    sgTmp.width = g.freqs; sgTmp.height = g.times;
+    sgTmp.getContext('2d').drawImage(sgImg, 0, 0);
+    ctx.clearRect(0, 0, g.freqs, g.times); ctx.drawImage(sgTmp, 0, painted.i0 - g.i0);
+  }
+  const old = painted, needs = (i) => all || g.fresh[i] || g.i0 + i < old.i0 || g.i0 + i >= old.i0 + old.times;
+  for (let i = 0; i < g.times;) {
+    if (!needs(i)) { i++; continue; }
+    let j = i + 1;
+    while (j < g.times && needs(j)) j++;
+    const im = ctx.createImageData(g.freqs, j - i), d32 = new Uint32Array(im.data.buffer), src = g.bytes.subarray(i * g.freqs, j * g.freqs);
+    for (let k = 0; k < src.length; k++) d32[k] = L[src[k]];
+    ctx.putImageData(im, 0, i);
+    i = j;
+  }
+  painted = { key, i0: g.i0, times: g.times };
+}
+
+// ---------- drawing ----------
+const C = { grid: 'rgba(255,255,255,0.08)', label: '#c4c8cf', wave: 'rgba(255,209,102,0.7)', cursor: '#ffffff', play: '#4fb3ff', sel: 'rgba(79,179,255,0.18)', hover: 'rgba(255,255,255,0.55)', curve: '#ffd166' };
+function setup(cv) {
+  const r = cv.getBoundingClientRect(), k = dpr(), w = Math.max(1, Math.round(r.width * k)), h = Math.max(1, Math.round(r.height * k));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  return { ctx, W: r.width, H: r.height };
+}
+const vline = (ctx, x, y0, y1) => { ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, y0); ctx.lineTo(Math.round(x) + 0.5, y1); ctx.stroke(); };
+const hline = (ctx, y, x0, x1) => { ctx.beginPath(); ctx.moveTo(x0, Math.round(y) + 0.5); ctx.lineTo(x1, Math.round(y) + 0.5); ctx.stroke(); };
+function niceStep(raw) { let p = Math.pow(10, Math.floor(Math.log10(raw))); for (;;) { for (const m of [1, 2, 5]) if (m * p >= raw) return m * p; p *= 10; } }
+function fmtT(t, step = span() / 200) {
+  const d = Math.max(0, Math.min(4, Math.ceil(-Math.log10(step))));
+  if (t < 60) return t.toFixed(d) + ' s';
+  const m = Math.floor(t / 60), s = (t - 60 * m).toFixed(d);
+  return m + ':' + s.padStart(d ? d + 3 : 2, '0');
+}
+const fmtF = (f) => f < 1000 ? f.toFixed(f < 100 ? 2 : 1) + ' Hz' : (f / 1000).toFixed(f < 10000 ? 3 : 2) + ' kHz';
+const fLabel = (f) => f >= 1000 ? +(f / 1000).toFixed(3) + 'k' : String(+f.toFixed(1));
+function freqTicks(H) {
+  const out = [];
+  if (S.log) {
+    const mult = H / Math.log10(S.fmax / S.fmin) > 140 ? [1, 2, 5] : [1];
+    for (let p = Math.pow(10, Math.floor(Math.log10(S.fmin))); p <= S.fmax; p *= 10) for (const m of mult) { const f = m * p; if (f >= S.fmin && f <= S.fmax) out.push(f); }
+  } else {
+    const st = niceStep((S.fmax - S.fmin) / Math.max(2, H / 50));
+    for (let f = Math.ceil(S.fmin / st) * st; f <= S.fmax; f += st) out.push(f);
+  }
+  return out;
+}
+
+// cursor, selection, playhead -- on every time pane (horizontal lines: time runs down)
+function timeMarks(ctx, W, H, yOf = (t) => yAt(t, H)) {
+  if (S.sel) { ctx.fillStyle = C.sel; const a = yOf(S.sel[0]), b = yOf(S.sel[1]); ctx.fillRect(0, a, W, Math.max(1, b - a)); }
+  else if (!S.recording) { ctx.strokeStyle = C.cursor; ctx.lineWidth = 1; hline(ctx, yOf(S.cursor), 0, W); }
+  if (S.playing) { ctx.strokeStyle = C.play; ctx.lineWidth = 1.5; hline(ctx, yOf(playPos()), 0, W); }
+}
+const hoverT = (ctx, W, H) => { if (S.hover && S.hover.t != null) { ctx.strokeStyle = C.hover; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); hline(ctx, yAt(S.hover.t, H), 0, W); ctx.setLineDash([]); } };
+
+function drawSG() {
+  // A jump (playback paging, a click in the overview) leaves the last image wholly outside the view: keep showing it
+  // until the new one arrives (a few frames) instead of flashing black.
+  if (D.sg && (D.sg.t1 <= S.t0 || D.sg.t0 >= S.t1)) return;
+  const { ctx, W, H } = setup($('sg'));
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  const g = D.sg;
+  if (g) {   // the last image stretched onto the current view until the new one arrives
+    const y0 = yAt(g.t0, H), y1 = yAt(g.t1, H);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(sgImg, 0, y0, W, y1 - y0);
+  }
+  ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+  ctx.font = '11px -apple-system, system-ui, sans-serif'; ctx.textAlign = 'center';
+  ctx.shadowColor = '#000'; ctx.shadowBlur = 3; ctx.fillStyle = '#eceef1';
+  for (const f of freqTicks(W)) { const x = pf(f, W); vline(ctx, x, 0, H); ctx.fillText(fLabel(f), Math.max(12, Math.min(W - 12, x)), 12); }
+  const step = niceStep(span() * 40 / Math.max(H, 1));
+  ctx.textAlign = 'left';
+  for (let t = Math.ceil(S.t0 / step) * step; t <= S.t1; t += step) {
+    const y = yAt(t, H); ctx.strokeStyle = 'rgba(255,255,255,0.35)'; hline(ctx, y, 0, 6); ctx.fillText(fmtT(t, step), 9, y + 3);
+  }
+  ctx.shadowBlur = 0;
+  if (!S.frames && !S.recording) { ctx.textAlign = 'center';
+    ctx.fillStyle = C.label; ctx.font = '14px -apple-system, system-ui, sans-serif';
+    ctx.fillText('Record (R), Open… or drop an audio file here', W / 2, H / 2);
+  }
+}
+// Cursor, selection, playhead, hover on their own canvas: playback moves only these (the full image + its blurred labels
+// at 60 fps was ~60 % of a core, measured 2026-11-20).
+function drawSGMarks() {
+  const { ctx, W, H } = setup($('sgm'));
+  ctx.clearRect(0, 0, W, H);
+  timeMarks(ctx, W, H);
+  hoverT(ctx, W, H);
+  if (S.hover && S.hover.f != null && S.hover.f >= S.fmin && S.hover.f <= S.fmax) {
+    ctx.strokeStyle = C.hover; ctx.setLineDash([3, 3]); vline(ctx, pf(S.hover.f, W), 0, H); ctx.setLineDash([]);
+  }
+}
+
+// min/max bars across, time down; scaled so the loudest in view fills the pane.
+function drawWaveInto(ctx, w, mid, half, yOf) {
+  let peak = 0;
+  for (let i = 0; i < w.mm.length; i++) peak = Math.max(peak, Math.abs(w.mm[i]));
+  const k = peak > 0 ? (half - 1) / peak : 1;
+  ctx.strokeStyle = C.wave; ctx.lineWidth = 1; ctx.beginPath();
+  for (let c = 0; c < w.cols; c++) {
+    const y = Math.round(yOf(w.t0 + (c + 0.5) / w.cols * (w.t1 - w.t0))) + 0.5;
+    ctx.moveTo(mid + w.mm[2 * c] * k - 0.5, y); ctx.lineTo(mid + w.mm[2 * c + 1] * k + 0.5, y);
+  }
+  ctx.stroke();
+  return peak;
+}
+
+const WIN_R = 20, PLOT_R = WIN_R - 3;   // macOS window corner radius, css px. ponytail: guessed for macOS 26+ titled windows, tune if the corner still cuts the frame
+const ovImg = document.createElement('canvas');
+let ovKey = '';
+const ovTotal = () => (S.recording ? Math.max(S.t1, 1e-3) : S.frames ? dur() : S.t1);   // live: S.t1 runs with the clock, dur() steps per chunk
+function drawOV() {
+  const { ctx, W, H } = setup($('ov'));
+  ctx.fillStyle = '#121316'; ctx.fillRect(0, 0, W, H);
+  const T = ovTotal(), yOf = (t) => t / T * H;
+  if (D.ov && S.frames) {
+    const k = dpr(), key = V.ov + '|' + W + 'x' + H + '@' + k;
+    if (key !== ovKey) {   // the waveform layer, over D.ov's own span; only re-drawn for a new answer or size
+      ovKey = key; ovImg.width = Math.round(W * k); ovImg.height = Math.round(H * k);
+      const c = ovImg.getContext('2d'); c.setTransform(k, 0, 0, k, 0, 0);
+      drawWaveInto(c, D.ov, W / 2, W / 2 - 2, (t) => t / D.ov.t1 * H);
+    }
+    ctx.drawImage(ovImg, 0, 0, W, H * D.ov.t1 / T);
+  }
+  const a = yOf(S.t0), b = yOf(S.t1);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(0, 0, W, a); ctx.fillRect(0, b, W, H - b);
+  ctx.strokeStyle = C.play; ctx.lineWidth = 1; // all corners as the macOS window's (WIN_R), the overview reaches its bottom-left corner; inset P and concentric, else it looks squeezed
+  const P = 3, y0 = Math.round(Math.max(a, P)) + 0.5, h = Math.max(2, Math.min(b, H - P) - y0 - 0.5);
+  ctx.beginPath(); ctx.roundRect(P + 0.5, y0, W - 2 * P - 1, h, Math.min(WIN_R - P, h / 2)); ctx.stroke();
+  timeMarks(ctx, W, H, yOf);
+}
+
+// The spectrum below: frequency to the right (the spectrogram's range), dB up.
+const SP = { L: 0, R: 48, T: 8, B: 18 };   // R = colour bar column + grid gap (4 px): the plot is exactly as wide as the spectrogram
+const spBox = (W, H) => ({ w: Math.max(1, W - SP.L - SP.R), h: Math.max(1, H - SP.T - SP.B) });
+const dby = (db, h) => SP.T + (S.stop - db) / S.srange * h;
+// dB per plot column u (one per css px): a column wider than a bin takes its max, a narrower one interpolates.
+function specCols(s, len) {
+  const out = new Float32Array(Math.ceil(len)), last = s.n / 2, kf = s.n / s.fs;
+  for (let u = 0; u < out.length; u++) {
+    const kLo = fp(u, len) * kf, kHi = fp(u + 1, len) * kf;
+    if (kLo > last) { out[u] = NaN; continue; }
+    if (kHi - kLo < 1) {
+      const k = Math.min(Math.max(fp(u + 0.5, len) * kf, 0), last), i = Math.min(Math.floor(k), last - 1), f = k - i;
+      out[u] = s.db[i] * (1 - f) + s.db[i + 1] * f;
+    } else {
+      let m = -Infinity;
+      for (let i = Math.max(0, Math.ceil(kLo)); i <= Math.min(last, Math.floor(kHi)); i++) if (s.db[i] > m) m = s.db[i];
+      out[u] = m;
+    }
+  }
+  return out;
+}
+// Nearest spectral peak to column u0 (+-8 px), refined to a fraction of a bin by a parabola through three bins.
+function peakNear(s, len, u0) {
+  const cols = D.cols; if (!cols) return null;
+  let best = -1;
+  for (let u = Math.max(0, Math.floor(u0 - 8)); u <= Math.min(cols.length - 1, Math.ceil(u0 + 8)); u++) if (!isNaN(cols[u]) && (best < 0 || cols[u] > cols[best])) best = u;
+  if (best < 0) return null;
+  const kf = s.n / s.fs, last = s.n / 2, kLo = fp(best, len) * kf, kHi = fp(best + 1, len) * kf;
+  let k = Math.max(1, Math.min(last - 1, Math.round((kLo + kHi) / 2)));
+  for (let i = Math.max(1, Math.ceil(kLo)); i <= Math.min(last - 1, Math.floor(kHi)); i++) if (s.db[i] > s.db[k]) k = i;
+  while (k > 1 && s.db[k - 1] > s.db[k]) k--;
+  while (k < last - 1 && s.db[k + 1] > s.db[k]) k++;
+  const a = s.db[k - 1], b = s.db[k], c = s.db[k + 1], den = a - 2 * b + c, p = den < 0 ? 0.5 * (a - c) / den : 0;
+  return { f: (k + p) / kf, db: b - 0.25 * (a - c) * p };
+}
+
+function drawSpec() {
+  const { ctx, W, H } = setup($('sp')), { w, h } = spBox(W, H), fx = (f) => SP.L + pf(f, w);
+  ctx.fillStyle = '#1c1e22'; ctx.fillRect(0, 0, W, H);   // the margins: --bg; the plot area: --plot, bottom corners rounded
+  const plot = () => { ctx.beginPath(); ctx.roundRect(SP.L, 0, w, SP.T + h, [0, 0, PLOT_R, PLOT_R]); };   // from the top: one dark area with the readout above
+  plot(); ctx.fillStyle = '#121316'; ctx.fill();
+  ctx.save(); plot(); ctx.clip();   // grid lines stay inside the rounded corners
+  ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+  const dstep = S.srange > 80 ? 20 : 10, dbs = [], fts = freqTicks(w);
+  for (let db = Math.ceil((S.stop - S.srange) / dstep) * dstep; db <= S.stop; db += dstep) { dbs.push(db); hline(ctx, dby(db, h), SP.L, SP.L + w); }
+  for (const f of fts) vline(ctx, fx(f), SP.T, SP.T + h);
+  ctx.restore();
+  ctx.fillStyle = C.label; ctx.font = '11px -apple-system, system-ui, sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  for (const db of dbs) ctx.fillText(String(db), SP.L + w + 6, dby(db, h));
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  for (const f of fts) { const x = fx(f); if (x > 72 && x < w - 40) ctx.fillText(fLabel(f), x, H - 5); }   // the ends: #fmin / #fmax
+  const s = D.spec;
+  D.cols = null; S.peak = null; S.hoverDb = null;
+  if (s && (S.frames || S.recording)) {
+    const cols = D.cols = specCols(s, w), lo = S.stop - S.srange, y0 = SP.T + h;
+    const yAt = (u) => (isNaN(cols[u]) ? y0 : dby(Math.max(lo - 1, cols[u]), h));
+    ctx.save(); plot(); ctx.clip();
+    ctx.beginPath(); ctx.moveTo(SP.L, y0);
+    for (let u = 0; u < cols.length; u++) ctx.lineTo(SP.L + u + 0.5, yAt(u));
+    ctx.lineTo(SP.L + w, y0); ctx.closePath();
+    ctx.fillStyle = 'rgba(255,209,102,0.08)'; ctx.fill();
+    ctx.beginPath();
+    for (let u = 0; u < cols.length; u++) u ? ctx.lineTo(SP.L + u + 0.5, yAt(u)) : ctx.moveTo(SP.L + 0.5, yAt(0));
+    ctx.strokeStyle = C.curve; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.restore();
+  }
+  const hv = S.hover;
+  if (hv && hv.f != null && hv.f >= S.fmin && hv.f <= S.fmax) {
+    const x = fx(hv.f);
+    ctx.strokeStyle = C.hover; ctx.setLineDash([3, 3]); vline(ctx, x, SP.T, SP.T + h); ctx.setLineDash([]);
+    if (D.cols) {
+      ctx.fillStyle = C.curve; ctx.beginPath();
+      if (hv.sp) { const pk = S.peak = peakNear(s, w, x - SP.L); if (pk) ctx.arc(fx(pk.f), dby(pk.db, h), 3.5, 0, 7); }
+      else { const v = D.cols[Math.max(0, Math.min(D.cols.length - 1, Math.floor(x - SP.L)))]; if (!isNaN(v)) { S.hoverDb = v; ctx.arc(x, dby(v, h), 3, 0, 7); } }
+      ctx.fill();
+    }
+  }
+}
+
+// Colour bar beside the spectrogram: top = the colour scale's top.
+function drawBar() {
+  const { ctx, W, H } = setup($('bar'));
+  ctx.fillStyle = '#1c1e22'; ctx.fillRect(0, 0, W, H);
+  const y0 = 8, y1 = H - 8, yOf = (db) => y0 + (S.top - db) / S.range * (y1 - y0);
+  for (let y = Math.floor(y0); y < y1; y++) { const [r, g, b] = cmap(1 - (y - y0) / (y1 - y0)); ctx.fillStyle = `rgb(${r},${g},${b})`; ctx.fillRect(4, y, 8, 1); }
+  ctx.fillStyle = C.label; ctx.font = '11px -apple-system, system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const dstep = S.range > 80 ? 20 : 10;
+  for (let db = Math.ceil((S.top - S.range) / dstep) * dstep; db <= S.top; db += dstep) ctx.fillText(String(db), 15, yOf(db));
+  ctx.textBaseline = 'alphabetic';
+}
+
+function sgDbAt(t, f) {
+  const g = D.sg; if (!g) return null;
+  const i = Math.floor((t - g.t0) / (g.t1 - g.t0) * g.times);
+  const u = g.log ? Math.log(f / g.fmin) / Math.log(g.fmax / g.fmin) : (f - g.fmin) / (g.fmax - g.fmin), j = Math.floor(u * g.freqs);
+  if (i < 0 || i >= g.times || j < 0 || j >= g.freqs) return null;
+  return g.bytes[i * g.freqs + j] / 255 * 150 - 150;
+}
+
+function readout() {
+  // one line, each field padded to a fixed width (monospace): hovering in and out doesn't shift the others
+  const [a, b] = analysisSpan(), h = S.hover, F = [];
+  F.push((S.recording ? 'Live input' : S.playing ? 'Playing ' + fmtT(a) : S.sel ? 'Average ' + fmtT(a) + ' – ' + fmtT(b) : 'Cursor ' + fmtT(a)).padEnd(30));
+  F.push((h && h.t != null ? 'Time ' + fmtT(h.t) : '').padEnd(18));
+  const v = h && h.t != null && h.f != null ? sgDbAt(h.t, h.f) : null;
+  F.push((h && h.t != null && h.f != null ? 'Freq ' + fmtF(h.f) + (v == null ? '' : '  ' + v.toFixed(1) + ' dB') : '').padEnd(28));
+  F.push(S.peak ? 'Peak ' + fmtF(S.peak.f) + '  ' + S.peak.db.toFixed(1) + ' dB' : h && h.f != null && S.hoverDb != null ? 'Spectrum ' + S.hoverDb.toFixed(1) + ' dB' : '');
+  setText($('readout'), F.join(''));
+  setText($('rofft'), (S.adapt ? 'adaptive ≤ ' : '') + 'Δf ' + fmtF(S.fs / S.n) + '  ' + (S.n / S.fs * 1000).toFixed(S.n / S.fs < 0.1 ? 1 : 0) + ' ms');
+}
+
+let raf = 0;
+const drawn = {};
+const changed = (pane, key) => { if (drawn[pane] === key) return false; drawn[pane] = key; return true; };
+function redraw() {
+  if (raf) return;
+  raf = requestAnimationFrame(() => {
+    raf = 0;
+    const size = (id) => { const r = $(id).getBoundingClientRect(); return r.width + 'x' + r.height + '@' + dpr(); };
+    const marks = [S.cursor, S.sel, S.playing && playPos(), S.recording, S.frames > 0].join();
+    const hov = S.hover ? [S.hover.t, S.hover.f, S.hover.sp].join() : '';
+    const axis = [S.fmin, S.fmax, S.log].join();
+    if (changed('sg', [size('sg'), V.sg, S.t0, S.t1, S.frames > 0, S.recording, axis].join('|'))) drawSG();
+    if (changed('sgm', [size('sg'), S.t0, S.t1, marks, hov, axis].join('|'))) drawSGMarks();
+    if (changed('sp', [size('sp'), V.sp, hov, axis, S.stop, S.srange, S.frames > 0, S.recording].join('|'))) drawSpec();
+    if (changed('ov', [size('ov'), V.ov, S.t0, S.t1, ovTotal(), marks].join('|'))) drawOV();
+    if (changed('bar', [size('bar'), S.top, S.range].join('|'))) drawBar();
+    readout(); header();
+  });
+}
+
+// Writes only what changed: Safari drops a click when the button's text is replaced between press and release.
+const setText = (el, s) => { if (el.textContent !== s) el.textContent = s; };
+function header() {
+  setText($('name'), (S.frames || S.recording) ? S.name + (S.dirty ? ' •' : '') : '');
+  setText($('meta'), (S.frames || S.recording) ? `${+(S.fs / 1000).toFixed(2)} kHz · ${S.chans === 1 ? 'mono' : 'stereo'} · ${fmtT(dur(), 0.1)}${S.recording ? ' · ' + S.input : ''}` : '');
+  $('rec').classList.toggle('on', S.recording); setText($('rec'), S.recording ? '■ Stop' : '● Rec');
+  $('play').classList.toggle('on', S.playing); setText($('play'), S.playing ? '■ Stop' : '▶ Play');
+  $('play').disabled = S.recording || !S.frames;
+  $('open').disabled = S.recording;
+  $('meter').hidden = !S.recording;
+  const db = 20 * Math.log10(S.level + 1e-9), i = $('meter').firstChild;
+  i.style.width = Math.max(0, Math.min(100, (db + 60) / 60 * 100)) + '%';
+  i.style.background = db > -1 ? 'var(--rec)' : db > -10 ? '#f0c040' : '#5fd068';
+  for (const bt of $('chseg').children) { bt.classList.toggle('on', +bt.dataset.v === S.ch); bt.disabled = S.chans < 2 && bt.dataset.v !== '0'; }
+  for (const bt of $('scrubseg').children) bt.classList.toggle('on', (bt.dataset.v === '1') === S.scrub);
+  for (const bt of $('adaptseg').children) bt.classList.toggle('on', (bt.dataset.v === '1') === S.adapt);
+  for (const bt of $('logseg').children) bt.classList.toggle('on', (bt.dataset.v === '1') === S.log);
+  $('pink').classList.toggle('on', S.pink);
+  $('axsg').classList.toggle('live', S.top !== 0 || S.range !== 120);
+  $('axsp').classList.toggle('live', S.stop !== 0 || S.srange !== 120);
+  for (const bt of $('gsigseg').children) bt.classList.toggle('on', bt.dataset.v === S.gsig);
+  for (const bt of $('gchseg').children) bt.classList.toggle('on', +bt.dataset.v === S.gch);
+  $('gsweep').hidden = S.gsig !== 'sweep';
+  $('gen').classList.toggle('on', !!gen);
+  setText($('gtest'), gen && !gen.rec ? '■ Stop' : '▶ Test');
+  setText($('grec'), gen && gen.rec ? '■ Stop' : '● Rec + Gen');
+  $('gtest').disabled = !!(gen && gen.rec) || S.recording; $('grec').disabled = !!(gen && !gen.rec) || (S.recording && !gen);
+}
+
+// ---------- live loop (recording, playback) ----------
+let ticking = false, lastOv = 0, lastSpec = 0;
+function startTick() { if (!ticking) { ticking = true; requestAnimationFrame(tick); } }
+function tick(now) {
+  if (S.recording) {
+    const s = span(); S.t1 = Math.max(s, liveEnd()); S.t0 = S.t1 - s;
+    need('sg'); need('spec');
+    if (performance.now() - lastOv > 300) { lastOv = performance.now(); need('ov'); }
+    S.level *= 0.85;
+  } else if (S.playing) {
+    const p = playPos();
+    if (p > S.t1 || p < S.t0) { const s = span(); setView(p - 0.05 * s, p + 0.95 * s); }
+    // ~30 spectra/s, on the frame clock: at 60 Hz every 2nd frame, at 120 Hz every 4th. Not "> 33 ms" on performance.now():
+    // two 60 Hz frames ARE 33.3 ms, and with Firefox's 1 ms rounding + frame jitter it alternated 2 and 3 frames = judder.
+    if (now - lastSpec > 28) { lastSpec = now; need('spec'); }
+  }
+  redraw();
+  if (S.recording || S.playing) requestAnimationFrame(tick); else ticking = false;
+}
+
+// ---------- recording ----------
+const stamp = () => { const d = new Date(), p = (x) => String(x).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}`; };
+function mayDiscard() {
+  if (!S.dirty || !S.frames) return true;
+  if (!confirm('Discard the unsaved recording?')) return false;
+  S.dirty = false; return true;
+}
+// Every getUserMedia goes through this, the device query too: no voice processing anywhere. (WebKit -- Safari, micro --
+// still opens VoiceProcessingIO for ~4 s at each capture start: ducks other apps' audio and restarts a Bluetooth output
+// twice. Not avoidable from the page; seen in coreaudiod's log, 2026-11-20.)
+const audio = (dev) => ({ audio: { deviceId: dev ? { ideal: dev } : undefined, channelCount: { ideal: 2 },
+  echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+async function startRec() {
+  if (!mayDiscard()) return;
+  stopPlay();
+  // another input chosen in ⚙, or the device went away (unplugged): open afresh
+  if (mic && (mic.dev !== S.dev || (mic.stream && mic.stream.getAudioTracks()[0].readyState === 'ended'))) closeMic();
+  if (!mic) await openMic();
+  clearTimeout(mic.idle);
+  if (mic.ctx) await mic.ctx.resume();
+  call('set', { fs: mic.fs, chans: [new Float32Array(0)] });
+  Object.assign(S, { input: mic.label, fs: mic.fs, frames: 0, chans: 1, name: 'Recording ' + stamp(), dirty: true, recording: true, sel: null, cursor: 0, level: 0 });
+  D.sg = D.ov = painted = null; V.sg++; V.ov++;
+  setView(0, 10);
+  startTick();
+  loadDevices();   // labels arrive only once access is granted
+}
+// The mic opens WITH THE PAGE (and when another input is chosen), stays open between takes and closes after MIC_IDLE
+// without one: WebKit (Safari, micro) runs VoiceProcessingIO for ~4 s at every capture START -- two dropouts in Bluetooth
+// output, our own included. So they come at load, not in a take (Holger 2026-11-21). The price: macOS's mic indicator
+// stays on meanwhile. The context is only resumed in Rec's click (no autoplay before a gesture).
+// In micro (~/micro) none of this: micro records natively (AudioQueue, no VoiceProcessingIO, the device's own rate) and
+// hands the samples to sonoChunk -- the mic is open only during a take (Holger 2026-11-21).
+const MIC_IDLE = 10 * 60e3;
+const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sonoAudio;
+let mic = null, micOpening = null;
+const openMic = () => (micOpening ||= openMic0().finally(() => { micOpening = null; }));
+window.sonoChunk = (b64, nch) => {   // base64 Float32, interleaved
+  if (!S.recording) return;
+  const s = atob(b64), u = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  const x = new Float32Array(u.buffer), n = x.length / nch;
+  onChunk(Array.from({ length: nch }, (_, c) => { const y = new Float32Array(n); for (let i = 0; i < n; i++) y[i] = x[i * nch + c]; return y; }));
+};
+async function openMic0() {
+  if (bridge) {
+    const r = await bridge.postMessage({ cmd: 'start', uid: S.dev, channels: 2 });
+    mic = { native: true, fs: r.fs, dev: S.dev, label: r.name, idle: 0 };
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('This browser gives the page no microphone access.');
+  let stream;
+  try {
+    try { stream = await navigator.mediaDevices.getUserMedia(audio(S.dev)); }
+    catch (e) {   // a stored device id the browser no longer knows (Firefox: new ids per session under file://) -> the default
+      if (!S.dev || !/NotFound|Overconstrained/.test(e.name)) throw e;
+      S.dev = ''; store.set('dev', '');
+      stream = await navigator.mediaDevices.getUserMedia(audio(''));
+    }
+  } catch (e) {   // Firefox says "The object can not be found here" also when macOS denies it the mic
+    if (e.name === 'NotFoundError') throw new Error('No microphone found. Is this browser allowed the microphone in macOS System Settings > Privacy & Security > Microphone?');
+    throw e;
+  }
+  const track = stream.getAudioTracks()[0], set = track.getSettings(), nch = Math.min(2, set.channelCount || 1);
+  // The context's DEFAULT rate (= the output device's): forcing the mic's rate made the browser re-clock the output
+  // device, and music in another app stuttered (Holger 2026-11-20). The browser resamples the mic instead.
+  // latencyHint 'playback' = big buffers: the default asks the shared output device for tiny ones, and other apps'
+  // playback then stutters while we compute. Latency means nothing here.
+  const ctx = new AudioContext({ latencyHint: 'playback' });
+  try {
+    ctx.resume().catch(() => {});   // not awaited: before a gesture Safari keeps it suspended (startRec resumes it)
+    // ScriptProcessor, not AudioWorklet: a worklet is a MODULE, and Safari refuses a module from a blob: URL under file://.
+    const src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, nch, 1), mute = ctx.createGain();
+    mute.gain.value = 0;
+    src.connect(node).connect(mute).connect(ctx.destination);   // a processor nobody pulls never runs
+    node.onaudioprocess = (e) => { if (S.recording) onChunk(Array.from({ length: nch }, (_, c) => e.inputBuffer.getChannelData(c).slice())); };
+    mic = { ctx, stream, node, fs: ctx.sampleRate, dev: S.dev, label: track.label || 'microphone', at: performance.now(), idle: setTimeout(closeMic, MIC_IDLE) };
+  } catch (e) { stream.getTracks().forEach((t) => t.stop()); ctx.close(); throw e; }
+}
+function closeMic() {
+  if (!mic) return;
+  clearTimeout(mic.idle);
+  if (mic.native) bridge.postMessage({ cmd: 'stop' }).catch(() => {});
+  else { mic.node.onaudioprocess = null; mic.node.disconnect(); mic.stream.getTracks().forEach((t) => t.stop()); mic.ctx.close(); }
+  mic = null;
+}
+// The live end: one chunk behind the newest sample, advancing with the clock in between -- smooth instead of 85 ms steps.
+let chunkAt = 0, chunkS = 0;
+const liveEnd = () => Math.max(0, dur() - chunkS + Math.min(chunkS, (performance.now() - chunkAt) / 1000));
+function onChunk(chans) {
+  if (!S.recording) return;
+  S.chans = chans.length; S.frames += chans[0].length;
+  chunkS = chans[0].length / S.fs; chunkAt = performance.now();
+  for (const c of chans) for (let i = 0; i < c.length; i++) { const v = Math.abs(c[i]); if (v > S.level) S.level = v; }
+  call('append', { chans }, chans.map((c) => c.buffer));
+}
+function stopRec() {
+  if (!S.recording) return;
+  S.recording = false;
+  stopGen();
+  if (mic.native) closeMic();
+  else { clearTimeout(mic.idle); mic.idle = setTimeout(closeMic, MIC_IDLE); }
+  needAll(); redraw();
+}
+
+// ---------- playback ----------
+let play = null;
+// Firefox advances currentTime in audio-callback steps (10-40 ms, uneven): the spectrum and playhead would judder. Between
+// two steps the position runs on with performance.now() (at most 0.1 s ahead, never backwards). WebKit's clock is fine-grained.
+function playPos() {
+  if (!play) return S.cursor;
+  const ct = play.ctx.currentTime, now = performance.now();
+  if (ct !== play.ct) { play.ct = ct; play.pt = now; }
+  // currentTime = what is being rendered; what is HEARD lags by the output path (tens of ms built-in, ~180 ms on BT).
+  const lat = (play.ctx.baseLatency || 0) + (play.ctx.outputLatency || 0);
+  const p = play.t + Math.max(0, ct - play.start - lat + Math.min(0.1, (now - play.pt) / 1000));
+  return (play.last = Math.max(play.last || 0, p));
+}
+async function startPlay(t) {
+  stopGen();
+  stopPlay();
+  const from = Math.max(0, Math.round(t * S.fs));
+  if (from >= S.frames) return;
+  const ctx = new AudioContext({ latencyHint: 'playback' }), me = { ctx, t: from / S.fs, start: Infinity };   // made inside the click: Safari's autoplay rule
+  play = me; ctx.resume();
+  const chans = await call('get', { from });
+  if (play !== me) return ctx.close();
+  const ab = ctx.createBuffer(chans.length, chans[0].length, S.fs);
+  chans.forEach((c, i) => ab.copyToChannel(c, i));
+  const src = me.src = ctx.createBufferSource();
+  src.buffer = ab; src.connect(ctx.destination);
+  src.onended = () => { if (play === me) stopPlay(); };
+  me.start = ctx.currentTime; src.start();
+  S.playing = true; startTick();
+}
+function stopPlay() {
+  if (!play) return;
+  const p = play; play = null;
+  try { p.src && p.src.stop(); } catch {}
+  p.ctx.close();
+  S.playing = false; need('spec'); redraw();
+}
+
+// ---------- generator ----------
+// Sono renders the signal (`signal`): pink / white noise as a 10 s loop at RMS = level, or a log sweep with 20 ms fades.
+// Played in micro by its native bridge on the chosen output (WebKit cannot pick one there), elsewhere by Web Audio:
+// AudioContext.setSinkId (Chromium), else ctx -> MediaStream -> <audio>.setSinkId (Safari, Firefox), else the default.
+// Rec + Gen waits out WebKit's capture start (~4 s VoiceProcessingIO = two dropouts in OUR output too) unless micro
+// records natively or the mic has been open long enough.
+const isWebKit = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg\//.test(navigator.userAgent);
+let gen = null;
+function signal(fs) {
+  const A = 10 ** (S.glvl / 20), F = Math.round(0.02 * fs);
+  if (S.gsig === 'sweep') {
+    const f1 = Math.min(S.gf1, fs / 2 * 0.95), f0 = Math.min(S.gf0, f1 / 1.2), T = S.glen, L = Math.log(f1 / f0);
+    const n = Math.round(T * fs), x = new Float32Array(n);
+    for (let i = 0; i < n; i++) x[i] = A * Math.sin(2 * Math.PI * f0 * T / L * (Math.exp(i / fs / T * L) - 1)) * Math.min(1, i / F, (n - 1 - i) / F);
+    return { x, loop: false, len: T };
+  }
+  const n = fs * 10, x = new Float32Array(n), pink = S.gsig === 'pink';
+  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, e = 0;
+  for (let i = 0; i < n; i++) {
+    const w = Math.random() * 2 - 1;
+    if (pink) {   // Paul Kellet's filter: -3 dB/oct within 0.05 dB over the audio band
+      b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.96900 * b2 + w * 0.1538520;
+      b3 = 0.86650 * b3 + w * 0.3104856; b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980;
+      x[i] = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362; b6 = w * 0.115926;
+    } else x[i] = w;
+    e += x[i] * x[i];
+  }
+  const k = A / Math.sqrt(e / n); for (let i = 0; i < n; i++) x[i] *= k;
+  return { x, loop: true, len: Infinity };
+}
+function b64(f) {
+  const u = new Uint8Array(f.buffer, f.byteOffset, f.byteLength); let s = '';
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+async function startGen(rec) {
+  stopGen(); stopPlay();
+  const me = gen = { rec, timer: 0, ctx: null, el: null, g: null };
+  if (!bridge) { me.ctx = new AudioContext({ latencyHint: 'playback' }); me.ctx.resume().catch(() => {}); }   // inside the click: autoplay rules
+  redraw();
+  try {
+    if (rec) {
+      await startRec();
+      if (!S.recording) throw null;   // discard declined
+    }
+    // The output AFTER the capture runs: in Safari, Rec + Gen on a chosen output stayed silent while Test played
+    // (2026-11-21; suspected: the capture start interrupts the <audio> element). While capturing, WebKit lets a
+    // MediaStream element play without a fresh click.
+    let out = null;
+    if (me.ctx) {
+      out = me.ctx.destination;
+      if (S.gout && me.ctx.setSinkId) await me.ctx.setSinkId(S.gout);
+      else if (S.gout && HTMLMediaElement.prototype.setSinkId) {
+        const d = me.ctx.createMediaStreamDestination(); out = d;
+        me.el = new Audio(); me.el.srcObject = d.stream; await me.el.setSinkId(S.gout); await me.el.play();
+      }
+    }
+    if (gen !== me) return;
+    const wait = !rec ? 0.05 : bridge ? 0.3 : isWebKit ? Math.max(0.5, 5 - (performance.now() - mic.at) / 1000) : 0.5;
+    const fs = me.ctx ? me.ctx.sampleRate : 48000, sig = signal(fs);
+    let latency = 0.3;   // micro: AudioQueue buffers + device, roughly
+    if (me.ctx) {
+      const t = me.ctx.currentTime + wait, b = me.ctx.createBuffer(1, sig.x.length, fs), src = me.ctx.createBufferSource();
+      b.copyToChannel(sig.x, 0); src.buffer = b; src.loop = sig.loop;
+      me.g = me.ctx.createGain(); me.g.gain.setValueAtTime(0, 0); me.g.gain.setValueAtTime(0, t); me.g.gain.linearRampToValueAtTime(1, t + 0.02);
+      const m = me.ctx.createChannelMerger(2);   // mono -> channel 1, 2 or both
+      src.connect(me.g); if (S.gch !== 1) me.g.connect(m, 0, 0); if (S.gch !== 0) me.g.connect(m, 0, 1);
+      m.connect(out); src.start(t);
+      latency = me.ctx.outputLatency || 0;
+    } else {
+      const data = b64(sig.x);
+      me.timer = setTimeout(() => {
+        if (gen === me) bridge.postMessage({ cmd: 'play', uid: S.gout, fs, data, loop: sig.loop, ch: S.gch }).catch((e) => { stopGen(); redraw(); alert(e.message || e); });
+      }, wait * 1000);
+    }
+    if (isFinite(sig.len)) setTimeout(() => {   // the sweep is done: its tail (+ output latency) on the take, then stop
+      if (gen !== me) return;
+      if (rec && S.recording) stopRec(); else stopGen();
+      redraw();
+    }, (wait + sig.len + 0.5 + latency) * 1000);
+  } catch (e) {
+    if (gen === me) stopGen();
+    redraw();
+    if (e) throw e;
+  }
+}
+function stopGen() {
+  if (!gen) return;
+  const g = gen; gen = null;
+  clearTimeout(g.timer);
+  if (!g.ctx) { bridge.postMessage({ cmd: 'playStop' }).catch(() => {}); return; }
+  try { g.g.gain.cancelScheduledValues(0); g.g.gain.setTargetAtTime(0, g.ctx.currentTime, 0.01); } catch {}
+  setTimeout(() => { g.ctx.close().catch(() => {}); if (g.el) g.el.pause(); }, 100);
+}
+// micro: CoreAudio's outputs from the bridge. Elsewhere outputs are named (and have ids) only after a mic grant, and only
+// where a sink can be set; without a choice the row stays hidden.
+async function loadOutputs() {
+  let list = [];
+  if (bridge) list = (await bridge.postMessage({ cmd: 'outputs' })).devices.map((d) => ({ deviceId: d.uid, label: d.name }));
+  else {
+    const md = navigator.mediaDevices, can = !!(window.AudioContext && AudioContext.prototype.setSinkId) || !!HTMLMediaElement.prototype.setSinkId;
+    if (can && md && md.enumerateDevices) list = (await md.enumerateDevices()).filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default');
+  }
+  $('goutrow').hidden = !list.length;
+  $('gout').innerHTML = '<option value="">System default</option>' + list.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || 'Output ' + (i + 1))}</option>`).join('');
+  $('gout').value = list.some((d) => d.deviceId === S.gout) ? S.gout : '';
+}
+
+// ---------- files ----------
+function readWav(buf) {
+  const v = new DataView(buf);
+  if (buf.byteLength < 12 || v.getUint32(0) !== 0x52494646 || v.getUint32(8) !== 0x57415645) return null;   // RIFF....WAVE
+  let p = 12, fmt = -1, data = null;
+  while (p + 8 <= buf.byteLength) {
+    const id = v.getUint32(p), size = v.getUint32(p + 4, true);
+    if (id === 0x666d7420) fmt = p + 8;
+    else if (id === 0x64617461) data = [p + 8, Math.min(size, buf.byteLength - p - 8)];
+    p += 8 + size + (size & 1);
+  }
+  if (fmt < 0 || !data) return null;
+  let tag = v.getUint16(fmt, true);
+  const nch = v.getUint16(fmt + 2, true), fs = v.getUint32(fmt + 4, true), bits = v.getUint16(fmt + 14, true);
+  if (tag === 0xfffe) tag = v.getUint16(fmt + 24, true);
+  const get = tag === 3 && bits === 32 ? (o) => v.getFloat32(o, true)
+    : tag === 3 && bits === 64 ? (o) => v.getFloat64(o, true)
+    : tag === 1 && bits === 16 ? (o) => v.getInt16(o, true) / 32768
+    : tag === 1 && bits === 24 ? (o) => (v.getUint8(o) | (v.getUint8(o + 1) << 8) | (v.getInt8(o + 2) << 16)) / 8388608
+    : tag === 1 && bits === 32 ? (o) => v.getInt32(o, true) / 2147483648
+    : tag === 1 && bits === 8 ? (o) => (v.getUint8(o) - 128) / 128 : null;
+  if (!get || !nch) return null;
+  const bps = bits / 8, frames = Math.floor(data[1] / (bps * nch)), keep = Math.min(nch, 2);
+  const chans = Array.from({ length: keep }, () => new Float32Array(frames));
+  for (let f = 0, o = data[0]; f < frames; f++, o += bps * nch) for (let c = 0; c < keep; c++) chans[c][f] = get(o + c * bps);
+  return { fs, chans };
+}
+function wav24(chans, fs) {
+  const nch = chans.length, m = chans[0].length, bytes = m * nch * 3, buf = new ArrayBuffer(44 + bytes), v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < 4; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  fs = Math.round(fs);
+  str(0, 'RIFF'); v.setUint32(4, 36 + bytes, true); str(8, 'WAVE'); str(12, 'fmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, nch, true); v.setUint32(24, fs, true); v.setUint32(28, fs * nch * 3, true);
+  v.setUint16(32, nch * 3, true); v.setUint16(34, 24, true); str(36, 'data'); v.setUint32(40, bytes, true);
+  let o = 44;
+  for (let f = 0; f < m; f++) for (let c = 0; c < nch; c++, o += 3) {
+    const x = Math.max(-8388608, Math.min(8388607, Math.round(chans[c][f] * 8388608)));
+    v.setUint8(o, x & 255); v.setUint8(o + 1, (x >> 8) & 255); v.setUint8(o + 2, (x >> 16) & 255);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+async function openFile(file) {
+  if (!file || !mayDiscard()) return;
+  stopRec(); stopPlay();
+  const buf = await file.arrayBuffer();
+  let r = readWav(buf);
+  if (!r) {   // everything else through the browser's decoder, resampled to 48 kHz; OFFLINE: it never touches the output device
+    try {
+      const ab = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(buf.slice(0));
+      r = { fs: ab.sampleRate, chans: Array.from({ length: Math.min(2, ab.numberOfChannels) }, (_, c) => ab.getChannelData(c).slice()) };
+    } catch { throw new Error(`Cannot read ${file.name}: not an audio format this browser decodes.`); }
+  }
+  const frames = r.chans[0].length, chans = r.chans.length;
+  await call('set', r, r.chans.map((c) => c.buffer));
+  Object.assign(S, { fs: r.fs, frames, chans, name: file.name.replace(/\.[^.]+$/, ''), dirty: false, sel: null, cursor: 0 });
+  if (S.ch >= chans) S.ch = 0;
+  S.fmax = Math.min(S.fmax, S.fs / 2); $('fmax').value = S.fmax;
+  D.sg = D.ov = painted = null; V.sg++; V.ov++;
+  fit(); needAll();
+}
+async function saveWav() {
+  if (!S.frames) return;
+  stopRec();
+  download(wav24(await call('get', { from: 0 }), S.fs), S.name + '.wav');
+  S.dirty = false; redraw();
+}
+function saveFrd() {
+  const s = D.spec; if (!s || !S.frames) return;
+  const lines = [`* Sono spectrum: ${S.name}, FFT ${s.n}, ${s.t1 > s.t0 ? 'average ' + s.t0.toFixed(3) + '-' + s.t1.toFixed(3) : 'at ' + s.t0.toFixed(3)} s, dBFS${s.smooth ? ', 1/' + s.smooth + ' oct smoothed' : ''}${s.pink ? ', +3 dB/oct (pink)' : ''}`];
+  for (let k = 1; k <= s.n / 2; k++) lines.push((k * s.fs / s.n).toFixed(4) + ' ' + s.db[k].toFixed(3));
+  download(new Blob([lines.join('\n') + '\n'], { type: 'text/plain' }), S.name + '.frd');
+}
+
+// ---------- controls ----------
+const act = (f) => async (...a) => { try { await f(...a); } catch (e) { alert(e.message || String(e)); } };
+document.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });   // buttons never take the focus: Space stays Play
+$('rec').onclick = act(() => (S.recording ? stopRec() : startRec()));
+$('play').onclick = act(() => (S.playing ? stopPlay() : startPlay(S.sel ? S.sel[0] : S.cursor >= dur() - 0.01 ? 0 : S.cursor)));
+$('open').onclick = () => $('file').click();
+$('file').onchange = act(async () => { const f = $('file').files[0]; $('file').value = ''; await openFile(f); });
+$('savewav').onclick = act(async () => { closeCards(); await saveWav(); });
+$('savefrd').onclick = () => { closeCards(); saveFrd(); };
+
+function closeCards() { for (const c of document.querySelectorAll('.card')) c.hidden = true; }
+function popover(btn, card, onOpen) {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = card.hidden; closeCards();
+    if (!open) return;
+    card.hidden = false; if (onOpen) onOpen();
+    const r = btn.getBoundingClientRect();
+    card.style.top = r.bottom + 4 + 'px';
+    card.style.left = Math.max(8, Math.min(r.left, innerWidth - card.offsetWidth - 8)) + 'px';
+  });
+  card.addEventListener('click', (e) => e.stopPropagation());
+}
+document.addEventListener('click', closeCards);
+popover($('exp'), $('expcard'));
+popover($('gear'), $('gearcard'), loadDevices);
+popover($('gen'), $('gencard'), () => loadOutputs().catch(() => {}));
+$('gtest').onclick = act(() => (gen ? (stopGen(), redraw()) : startGen(false)));
+$('grec').onclick = act(() => (gen ? (stopRec(), stopGen(), redraw()) : startGen(true)));
+$('gout').onchange = () => { S.gout = $('gout').value; store.set('gout', S.gout); };
+
+for (let n = 256; n <= 65536; n *= 2) $('n').add(new Option(String(n), String(n)));
+$('n').value = S.n;
+$('sm').value = S.smooth;
+$('sm').onchange = () => { S.smooth = +$('sm').value; store.set('smooth', S.smooth); need('spec'); redraw(); };
+$('n').onchange = () => { S.n = +$('n').value; store.set('n', S.n); need('sg'); need('spec'); redraw(); };
+
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// Browsers name the inputs only after the page was granted the mic (Firefox: only while it is open); startRec lists
+// them again once recording runs. No throwaway getUserMedia here to fetch names early: in WebKit an open-and-close
+// cuts VoiceProcessingIO's ~4 s setup short, and music on Bluetooth headphones then stutters on (2026-11-20).
+async function loadDevices() {
+  const md = navigator.mediaDevices;
+  let list;
+  if (bridge) list = (await bridge.postMessage({ cmd: 'devices' })).devices.map((d) => ({ deviceId: d.uid, label: d.name }));   // micro: CoreAudio UIDs, at once
+  else if (!md || !md.enumerateDevices) return;
+  else list = (await md.enumerateDevices())
+    .filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications' && (d.deviceId || d.label));
+  // A device with a name but no id (a browser hiding ids from a local file) cannot be asked for: shown, greyed.
+  $('dev').innerHTML = '<option value="">System default</option>' + list.map((d, i) => d.deviceId
+    ? `<option value="${esc(d.deviceId)}">${esc(d.label || 'Input ' + (i + 1))}</option>`
+    : `<option disabled>${esc(d.label)} (not selectable here)</option>`).join('');
+  $('dev').value = list.some((d) => d.deviceId && d.deviceId === S.dev) ? S.dev : '';
+}
+$('dev').onchange = () => {
+  S.dev = $('dev').value; store.set('dev', S.dev);
+  if (mic && !S.recording) { closeMic(); openMic().catch(() => {}); }   // the dropouts now, not in the next take
+};
+
+function seg(id, key, parse, after = needAll) {
+  for (const bt of $(id).children) bt.onclick = () => { S[key] = parse(bt.dataset.v); store.set(key, S[key]); after(); redraw(); };
+}
+seg('chseg', 'ch', (v) => +v);
+seg('logseg', 'log', (v) => v === '1');
+seg('adaptseg', 'adapt', (v) => v === '1');
+seg('scrubseg', 'scrub', (v) => v === '1', () => {});
+$('pink').onclick = () => { S.pink = !S.pink; store.set('pink', S.pink); need('spec'); redraw(); };
+seg('gsigseg', 'gsig', (v) => v, () => {});
+seg('gchseg', 'gch', (v) => +v, () => {});   // takes effect at the next start
+
+function numField(id, key, lo, hi, after) {
+  const el = $(id); el.value = S[key];
+  el.addEventListener('change', () => {
+    const v = parseFloat(el.value);
+    if (isFinite(v)) S[key] = Math.min(hi(), Math.max(lo(), v));
+    el.value = S[key]; store.set(key, S[key]); after();
+  });
+}
+const freqChanged = () => { need('sg'); redraw(); };
+function setFreq(a, b) {
+  S.fmin = a; S.fmax = b;
+  $('fmin').value = a; $('fmax').value = b; store.set('fmin', a); store.set('fmax', b);
+  freqChanged();
+}
+const freqDefault = () => setFreq(20, Math.min(20000, S.fs / 2));
+$('fdef').onclick = () => {
+  for (const [k, v] of [['top', 0], ['range', 120], ['stop', 0], ['srange', 120]]) { S[k] = v; store.set(k, v); }
+  dbChanged(); freqDefault();
+};
+// FFS's ScrollField: a FOCUSED number field in ⚙ takes the wheel anywhere over the card. Mouse: one step per notch,
+// trackpad: 10 px per step, Shift: finer. Frequencies step by 1/12 octave (1/48 with Shift), dB by the field's step.
+// Wheel down / toward you = up, as FFS. The field's change handler clamps and applies.
+let wheelAcc = 0, wheelEl = null;
+for (const card of [$('gearcard'), $('gencard'), $('dbcard'), $('fmin'), $('fmax')]) card.addEventListener('wheel', (e) => {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLInputElement) || el.type !== 'number' || !card.contains(el)) return;
+  e.stopPropagation();   // #fmin / #fmax: not also the spectrum's frequency zoom
+  e.preventDefault();
+  if (el !== wheelEl) { wheelEl = el; wheelAcc = 0; }
+  const mouse = e.deltaMode === 1 || (e.wheelDeltaY || e.wheelDeltaX) % 120 === 0;
+  wheelAcc += mouse ? Math.sign(e.deltaY) : e.deltaY / 10;
+  const n = Math.trunc(wheelAcc); if (!n) return;
+  wheelAcc -= n;
+  const v = parseFloat(el.value) || 0;
+  if (['fmin', 'fmax', 'gf0', 'gf1'].includes(el.id)) el.value = +(v * Math.pow(2, n / (e.shiftKey ? 48 : 12))).toPrecision(3);
+  else { const st = (parseFloat(el.step) || 1) / (e.shiftKey ? 5 : 1); el.value = +(Math.round(v / st + n) * st).toFixed(2); }
+  el.dispatchEvent(new Event('change'));
+}, { passive: false });
+const dbChanged = () => { paintSG(true); V.sg++; redraw(); };
+numField('fmin', 'fmin', () => 1, () => S.fmax / 1.2, freqChanged);
+numField('fmax', 'fmax', () => S.fmin * 1.2, () => S.fs / 2, freqChanged);
+// One card for both dB scales (FFS's axis card): Top / Range of the colours or the spectrum. Empty = default (0 / 120),
+// shown grey; a field at its default shows empty.
+let dbKeys = null;
+const DB_DEF = { top: 0, range: 120 };
+function fillDbCard() {
+  for (const [id, k, d] of [['atop', dbKeys[0], 'top'], ['arange', dbKeys[1], 'range']]) {
+    $(id).placeholder = DB_DEF[d]; $(id).value = S[k] === DB_DEF[d] ? '' : S[k];
+  }
+}
+for (const [btn, keys, after] of [['axsg', ['top', 'range'], dbChanged], ['axsp', ['stop', 'srange'], redraw]]) {
+  popover($(btn), $('dbcard'), () => { dbKeys = keys; dbKeys.after = after; fillDbCard(); });
+}
+for (const [id, i, d, lo, hi] of [['atop', 0, 'top', -200, 50], ['arange', 1, 'range', 10, 200]]) $(id).addEventListener('change', () => {
+  const k = dbKeys[i], v = parseFloat($(id).value);
+  S[k] = $(id).value.trim() === '' || !isFinite(v) ? DB_DEF[d] : Math.min(hi, Math.max(lo, v));
+  store.set(k, S[k]); fillDbCard(); dbKeys.after();
+});
+numField('glvl', 'glvl', () => -90, () => 0, () => {});
+numField('gf0', 'gf0', () => 1, () => S.gf1 / 1.2, () => {});
+numField('gf1', 'gf1', () => S.gf0 * 1.2, () => 96000, () => {});
+numField('glen', 'glen', () => 1, () => 300, () => {});
+
+// ---------- pointer + wheel ----------
+// Time panes (trackpad first): scroll = move in time, pinch (or ctrl + wheel) = zoom time. On the spectrogram a sideways
+// swipe moves the frequency range and alt + scroll zooms it.
+function wheelTime(e, cv) {
+  e.preventDefault();
+  const H = cv.clientHeight, ov = cv.id === 'ov';
+  if (cv.id === 'sg' && (e.altKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) return wheelFreq(e, fp(e.offsetX, cv.clientWidth), cv.clientWidth);
+  if (e.ctrlKey) {
+    const t = ov ? e.offsetY / H * ovTotal() : tAt(e.offsetY, H), k = Math.exp(e.deltaY * 0.01);
+    return setView(t - (t - S.t0) * k, t + (S.t1 - t) * k);
+  }
+  const dt = e.deltaY / H * (ov ? ovTotal() : span());
+  setView(S.t0 + dt, S.t1 + dt);
+}
+// Zoom about frequency f (vertical wheel), pan (horizontal swipe, `len` = the axis length in px).
+function wheelFreq(e, f, len) {
+  e.preventDefault();
+  const top = S.fs / 2, lin = (x) => (S.log ? Math.log(x) : x), unlin = (x) => (S.log ? Math.exp(x) : x);
+  let a = lin(S.fmin), b = lin(S.fmax);
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { const d = e.deltaX / len * (b - a); a += d; b += d; }
+  else { const k = Math.exp(e.deltaY * 0.003), l = lin(f); a = l - (l - a) * k; b = l + (b - l) * k; }
+  a = unlin(a); b = unlin(b);
+  if (a < 1 || b > top) { const s = b / a; if (a < 1) { a = 1; b = Math.min(top, a * s); } else { b = top; a = Math.max(1, b / s); } }
+  if (b / a < 1.2) return;
+  setFreq(+a.toFixed(1), +b.toFixed(1));
+}
+// Scrubbing (dragging the cursor / playhead line or a range edge), as Fission: while it moves, a 150 ms snippet at NORMAL
+// speed from where it is, at most every 60 ms; held still, the same snippet repeats (a timer calls in); each new one cuts the last (5 ms fades). The take is fetched once at the press into an AudioBuffer, so a
+// snippet starts at once (no worker round trip per step).
+let scrub = null;
+const GRAIN = 0.15, GRAIN_EVERY = 60;
+async function scrubTo(t) {
+  if (!S.scrub) return;   // ⚙ Scrub: Silent
+  if (!scrub) {   // the press: context made inside it (Safari's autoplay rule), then the take
+    const s = scrub = { ctx: new AudioContext({ latencyHint: 'interactive' }), t, pos: t, last: 0, buf: null, g: null };
+    s.ctx.resume(); s.timer = setInterval(() => scrubTo(s.pos), 20);
+    const chans = await call('get', { from: 0 });
+    if (scrub !== s || !chans[0].length) return;
+    s.buf = s.ctx.createBuffer(chans.length, chans[0].length, S.fs);
+    chans.forEach((c, i) => s.buf.copyToChannel(c, i));
+    return;
+  }
+  const s = scrub, now = performance.now(), ctx = s.ctx;
+  s.pos = t;
+  if (!s.buf || now - s.last < (Math.abs(t - s.t) < 0.001 ? GRAIN * 1000 + 20 : GRAIN_EVERY)) return;   // held still: repeat when done
+  s.t = t; s.last = now;
+  const at = ctx.currentTime + 0.005;
+  if (s.g) { s.g.gain.cancelScheduledValues(at); s.g.gain.setValueAtTime(s.g.gain.value, at); s.g.gain.linearRampToValueAtTime(0, at + 0.005); }
+  const src = ctx.createBufferSource(), g = s.g = ctx.createGain();
+  src.buffer = s.buf;
+  g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(1, at + 0.005);
+  g.gain.setValueAtTime(1, at + GRAIN - 0.005); g.gain.linearRampToValueAtTime(0, at + GRAIN);
+  src.connect(g).connect(ctx.destination); src.start(at, Math.min(t, s.buf.duration), GRAIN);
+}
+function endScrub() { if (scrub) { const c = scrub.ctx; clearInterval(scrub.timer); scrub = null; setTimeout(() => c.close(), 300); } }
+const gripT = () => (S.playing ? playPos() : S.cursor);
+// What a press at height y grabs (+-4 px): the playhead / cursor line (scrub; the cursor only while no range hides it), a
+// range edge (drags it, the other end stays) or nothing (= new click / range).
+function grabAt(cv, x, y) {
+  const H = cv.clientHeight;
+  if (!S.frames || S.recording) return null;
+  if ((S.playing || !S.sel) && Math.abs(y - yAt(gripT(), H)) <= 4) return { grip: true };
+  if (S.sel) for (const [i, j] of [[0, 1], [1, 0]]) if (Math.abs(y - yAt(S.sel[i], H)) <= 4) return { anchor: S.sel[j] };
+  return null;
+}
+function timePane(cv) {
+  let down = null;
+  cv.addEventListener('pointerdown', (e) => {
+    if (e.button) return;
+    cv.setPointerCapture(e.pointerId);
+    const g = grabAt(cv, e.offsetX, e.offsetY), t = tAt(e.offsetY, cv.clientHeight);
+    if (g && g.grip) {
+      down = { grip: true, wasPlaying: S.playing };
+      const at = gripT(); stopPlay(); S.sel = null; S.cursor = at; scrubTo(at);
+    } else if (g) { down = { t: g.anchor, moved: true }; scrubTo(t); }   // hear where the edge is
+    else down = { y: e.offsetY, t, moved: false };
+    cv.style.cursor = down.grip ? 'grabbing' : '';
+  });
+  cv.addEventListener('pointermove', (e) => {
+    const t = tAt(e.offsetY, cv.clientHeight);
+    if (down && down.grip) { S.cursor = clampT(t); need('spec'); scrubTo(S.cursor); }
+    else if (down) {
+      if (Math.abs(e.offsetY - down.y) > 3) down.moved = true;
+      if (down.moved) { S.sel = [clampT(Math.min(down.t, t)), clampT(Math.max(down.t, t))]; need('spec'); }
+      if (down.moved && !S.playing && !S.recording && S.frames) scrubTo(clampT(t));   // hear the moving edge (a click alone stays silent)
+    } else { const g = grabAt(cv, e.offsetX, e.offsetY); cv.style.cursor = !g ? '' : g.grip ? 'grab' : 'ns-resize'; }
+    S.hover = { t, f: cv.id === 'sg' ? fp(e.offsetX, cv.clientWidth) : null };
+    redraw();
+  });
+  cv.addEventListener('pointerup', act(async () => {
+    if (!down) return;
+    const d = down; down = null; cv.style.cursor = '';
+    endScrub();
+    if (d.grip) { if (d.wasPlaying) await startPlay(S.cursor); }
+    else if (!d.moved) {
+      S.sel = null; S.cursor = clampT(d.t); need('spec');
+      if (S.playing) await startPlay(S.cursor);
+    }
+    redraw();
+  }));
+  cv.addEventListener('pointerleave', () => { S.hover = null; redraw(); });
+  cv.addEventListener('dblclick', fit);
+  cv.addEventListener('wheel', (e) => wheelTime(e, cv), { passive: false });
+}
+timePane($('sg'));
+
+const sp = $('sp');
+const spF = (e) => fp(e.offsetX - SP.L, spBox(sp.clientWidth, sp.clientHeight).w);
+sp.addEventListener('pointermove', (e) => { S.hover = { f: spF(e), sp: true }; redraw(); });
+sp.addEventListener('pointerleave', () => { S.hover = null; redraw(); });
+sp.addEventListener('wheel', (e) => wheelFreq(e, spF(e), spBox(sp.clientWidth, sp.clientHeight).w), { passive: false });
+sp.addEventListener('dblclick', freqDefault);
+
+const ov = $('ov');
+let ovGrab = null;   // { mode: move | top | bottom, off }
+const ovT = (e) => e.offsetY / ov.clientHeight * ovTotal();
+ov.addEventListener('pointerdown', (e) => {
+  ov.setPointerCapture(e.pointerId);
+  const t = ovT(e), px = ovTotal() / ov.clientHeight;
+  if (Math.abs(t - S.t0) < 5 * px) ovGrab = { mode: 'top' };
+  else if (Math.abs(t - S.t1) < 5 * px) ovGrab = { mode: 'bottom' };
+  else {
+    if (t < S.t0 || t > S.t1) { const s = span(); setView(t - s / 2, t + s / 2); }
+    ovGrab = { mode: 'move', off: t - S.t0 };
+  }
+});
+ov.addEventListener('pointermove', (e) => {
+  if (!ovGrab) return;
+  const t = ovT(e), s = span();
+  if (ovGrab.mode === 'move') setView(t - ovGrab.off, t - ovGrab.off + s);
+  else if (ovGrab.mode === 'top') setView(Math.min(t, S.t1 - 0.005), S.t1);
+  else setView(S.t0, Math.max(t, S.t0 + 0.005));
+});
+ov.addEventListener('pointerup', () => { ovGrab = null; });
+ov.addEventListener('dblclick', fit);
+ov.addEventListener('wheel', (e) => wheelTime(e, ov), { passive: false });
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, select') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.repeat && (e.code === 'Space' || e.key === 'r')) { e.preventDefault(); return; }   // a held key would stop and start again
+  if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
+  else if (e.key === 'r') $('rec').click();
+  else if (e.key === 'f') fit();
+  else if (e.key === 'Escape') { closeCards(); S.sel = null; need('spec'); redraw(); }
+});
+
+// drop a file anywhere
+let dragDepth = 0;
+addEventListener('dragenter', (e) => { e.preventDefault(); if (++dragDepth === 1) $('drop').style.display = 'block'; });
+addEventListener('dragleave', () => { if (--dragDepth === 0) $('drop').style.display = 'none'; });
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', act(async (e) => { e.preventDefault(); dragDepth = 0; $('drop').style.display = 'none'; await openFile(e.dataTransfer.files[0]); }));
+
+addEventListener('beforeunload', (e) => { if (S.dirty && S.frames) { e.preventDefault(); e.returnValue = ''; } });
+addEventListener('resize', () => { need('sg'); need('ov'); redraw(); });
+
+needAll(); redraw();
+// WebKit only (Safari, Orion, micro): the capture-start dropouts are WebKit's; elsewhere the mic waits for Rec (no prompt at load).
+if (bridge) loadDevices().catch(() => {});
+else if (isWebKit) openMic().then(loadDevices).catch(() => {});
+</script>
+</body>
+</html>
