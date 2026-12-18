@@ -2,7 +2,7 @@
 
 Record or load a signal and browse it as spectrogram, spectrum and waveform — an RTA and
 sonogram that runs entirely in the browser. One self-contained HTML file: no install, no
-dependencies, no server. Download `Sono.html`, open it in Safari, Firefox or Chrome.
+dependencies, no server. [Download `Sono.html`](https://github.com/Ho-Sch1/Sono/releases/latest/download/Sono.html), open it in Safari, Firefox or Chrome.
 
 ![Sono: spectrogram, spectrum and overview of a song](screenshot.png)
 
