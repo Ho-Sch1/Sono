@@ -4,6 +4,8 @@ Record or load a signal and browse it as spectrogram, spectrum and waveform — 
 sonogram that runs entirely in the browser. One self-contained HTML file: no install, no
 dependencies, no server. Download `Sono.html`, open it in Safari, Firefox or Chrome.
 
+![Sono: spectrogram, spectrum and overview of a song](screenshot.png)
+
 Made for music analysis and loudspeaker work (knock tests on cabinet walls, rattles and
 resonances found with a sweep).
 
